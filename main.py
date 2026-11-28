@@ -1,0 +1,762 @@
+# -*- coding: utf-8 -*-
+"""
+Проверка ГОСТ СССР — сфотографировал продукт, получил ответ.
+Kivy: APK (buildozer) или Pydroid 3 на Android. Распознавание — через Claude API.
+"""
+import os, re, json, base64, threading, time, ssl, urllib.request, urllib.error
+
+from kivy.app import App
+from kivy.clock import Clock
+from kivy.core.window import Window
+from kivy.lang import Builder
+from kivy.metrics import dp
+from kivy.utils import platform, escape_markup
+from kivy.uix.boxlayout import BoxLayout
+from kivy.uix.floatlayout import FloatLayout  # noqa: F401  нужен для KV
+from kivy.uix.button import Button
+from kivy.uix.label import Label
+from kivy.uix.popup import Popup
+from kivy.uix.textinput import TextInput
+from kivy.uix.filechooser import FileChooserListView
+
+Window.softinput_mode = "resize"
+
+MODEL = "claude-opus-5-5"
+API_URL = "https://api.anthropic.com/v1/messages"
+
+# ---------------------------------------------------------------------------
+# База эталонных рецептур (советские ГОСТ). Справочно, без претензии на полноту.
+# ---------------------------------------------------------------------------
+GOST_DB = [
+    {"key": "сгущёнка", "name": "Молоко цельное сгущённое с сахаром",
+     "gost": "ГОСТ 2903-78", "modern": "ГОСТ 31688-2012",
+     "recipe": "молоко цельное, сахар",
+     "bad": "растительные жиры, пальмовое масло, заменитель молочного жира, "
+            "«молокосодержащий продукт», крахмал, ароматизаторы"},
+    {"key": "масло сливочное", "name": "Масло сливочное (Крестьянское, Вологодское, Бутербродное)",
+     "gost": "ГОСТ 37-91", "modern": "ГОСТ 32261-2013",
+     "recipe": "сливки (для солёного — соль)",
+     "bad": "растительные жиры, пальмовое масло, «спред», красители, ароматизаторы"},
+    {"key": "докторская", "name": "Колбаса вареная «Докторская»",
+     "gost": "ГОСТ 23670-79", "modern": "ГОСТ Р 52196-2011",
+     "recipe": "говядина высшего сорта, свинина полужирная, яйца или меланж, "
+               "молоко коровье сухое, соль, сахар, мускатный орех или кардамон, нитрит натрия",
+     "bad": "соевый белок, крахмал, каррагинан, мясо птицы, механически обваленное мясо, "
+            "глутамат натрия, ароматизаторы, кожа, клетчатка"},
+    {"key": "молочные сосиски", "name": "Сосиски «Молочные»",
+     "gost": "ГОСТ 23670-79", "modern": "ГОСТ Р 52196-2011",
+     "recipe": "говядина, свинина, молоко коровье или сухое, яйца или меланж, "
+               "соль, сахар, перец или мускатный орех, нитрит натрия",
+     "bad": "соевый белок, крахмал, каррагинан, мясо птицы, механически обваленное мясо, "
+            "глутамат натрия, ароматизаторы"},
+    {"key": "тушёнка", "name": "Говядина тушёная (тушёнка)",
+     "gost": "ГОСТ 5284-84", "modern": "ГОСТ 32125-2013",
+     "recipe": "говядина, жир говяжий, лук репчатый, соль, перец чёрный, лавровый лист",
+     "bad": "соевый белок, крахмал, мясо птицы, шкурка, ароматизаторы, загустители, "
+            "глутамат натрия"},
+    {"key": "шоколад", "name": "Шоколад",
+     "gost": "ГОСТ 6534-89", "modern": "ГОСТ 31721-2012",
+     "recipe": "какао тёртое, сахар, масло какао (допустимы ванилин, лецитин)",
+     "bad": "эквивалент масла какао, растительные жиры, пальмовое масло, "
+            "«кондитерская плитка», ароматизаторы, кроме ванилина"},
+    {"key": "мармелад", "name": "Мармелад",
+     "gost": "ГОСТ 6442-89", "modern": "ГОСТ 6442-2014",
+     "recipe": "сахар, патока, фруктово-ягодное пюре и/или пектин, агар, кислота лимонная",
+     "bad": "желатин, синтетические красители, ароматизаторы, глюкозно-фруктозный сироп"},
+    {"key": "горошек", "name": "Горошек зелёный консервированный",
+     "gost": "ГОСТ 15842-90", "modern": "ГОСТ 34112-2017",
+     "recipe": "горошек зелёный, вода, соль, сахар",
+     "bad": "красители, загустители, консерванты"},
+    {"key": "сметана", "name": "Сметана",
+     "gost": "ГОСТ 6859-72", "modern": "ГОСТ 31452-2012",
+     "recipe": "сливки нормализованные, закваска",
+     "bad": "растительные жиры, пальмовое масло, стабилизаторы, крахмал, "
+            "«сметанный продукт», сухое молоко"},
+    {"key": "пломбир", "name": "Мороженое пломбир",
+     "gost": "ГОСТ 117-41 (затем отраслевые стандарты СССР)", "modern": "ГОСТ 31457-2012",
+     "recipe": "молоко, сливки, масло сливочное, сахар, стабилизатор (агар или желатин), ванилин",
+     "bad": "растительные жиры, пальмовое масло, заменитель молочного жира, "
+            "«мороженое с растительным жиром», ароматизаторы"},
+    {"key": "бородинский", "name": "Хлеб «Бородинский»",
+     "gost": "ГОСТ 2077-84", "modern": "ГОСТ 2077-84 (действует)",
+     "recipe": "мука ржаная обойная, мука пшеничная 2 сорта, солод ржаной, патока, "
+               "сахар, кориандр, соль, дрожжи (закваска)",
+     "bad": "красители (колер), ароматизаторы, улучшители, консерванты"},
+    {"key": "чай", "name": "Чай чёрный байховый",
+     "gost": "ГОСТ 1938-90", "modern": "ГОСТ 32573-2013",
+     "recipe": "чайный лист",
+     "bad": "ароматизаторы, добавки"},
+    {"key": "томатная паста", "name": "Томатная паста",
+     "gost": "ГОСТ 3343-89", "modern": "ГОСТ 3343-2017",
+     "recipe": "томаты (иногда соль)",
+     "bad": "крахмал, загустители, красители, сахар, консерванты"},
+]
+
+
+def db_text():
+    rows = []
+    for e in GOST_DB:
+        rows.append("- [%s] %s — %s. Состав: %s. Не допускалось: %s."
+                    % (e["key"], e["name"], e["gost"], e["recipe"], e["bad"]))
+    return "\n".join(rows)
+
+
+SYSTEM = (
+    "Ты эксперт по пищевым стандартам СССР и помогаешь обычному покупателю в магазине. "
+    "Тебе присылают фото продукта — чаще всего просто лицевую сторону упаковки "
+    "(бренд, название), иногда этикетку с составом.\n"
+    "1) Определи по фото бренд, название, вид продукта, жирность/вес, если видно.\n"
+    "2) Если стандарт (ГОСТ/ТУ/СТО) или состав на фото не видны — НАЙДИ их в интернете "
+    "через web_search: сайт производителя, интернет-магазины с фото оборота упаковки, "
+    "Роскачество, Росконтроль. Ищи именно этот бренд и этот вид продукта.\n"
+    "3) Сравни состав с классической советской рецептурой. Сначала ищи продукт в базе ниже; "
+    "если его нет — опирайся на свои знания о советских ГОСТ и напиши в комментарии «по памяти».\n"
+    "В deviations перечисли всё, чего не было в советской рецептуре "
+    "(растительные/пальмовые жиры, соя, крахмал, Е-добавки, ароматизаторы и т.п.). "
+    "В standard_text впиши стандарт точно как на упаковке или в найденном источнике. "
+    "В source напиши, откуда данные: «с фото» или название сайта. Не выдумывай: "
+    "если не нашёл — оставь пусто и recipe_match «неизвестно». "
+    "Комментарий — 1–3 простых предложения для обычного покупателя, по-русски.\n\n"
+    "Ответ дай ТОЛЬКО одним JSON-объектом без пояснений, с полями: "
+    + json.dumps({
+        "photo_readable": "true/false — понятно ли, что за продукт",
+        "product_name": "бренд и название",
+        "db_key": "ключ из базы в [скобках] или пусто",
+        "standard_text": "ГОСТ/ТУ/СТО как напечатано",
+        "ingredients": ["состав по пунктам"],
+        "deviations": ["чего не было в СССР"],
+        "recipe_match": "полное | частичное | нет | неизвестно",
+        "soviet_gost": "советский ГОСТ на такой продукт",
+        "source": "с фото / сайт",
+        "comment": "вывод для покупателя",
+    }, ensure_ascii=False) +
+    "\n\nБаза советских рецептур:\n" + db_text()
+)
+
+
+# ---------------------------------------------------------------------------
+# Логика: что за стандарт напечатан и итоговый вердикт (считается в приложении)
+# ---------------------------------------------------------------------------
+GOST_RE = re.compile(r"ГОСТ\s*(Р\s*)?(?:ИСО\s*)?([\d.]+)\s*[-–—]\s*(\d{2,4})", re.I)
+
+
+def classify_standard(text):
+    """Вернуть (вид, пояснение). вид: soviet / modern_gost / gost_r / tu / none."""
+    t = (text or "").upper().replace("Ё", "Е")
+    m = GOST_RE.search(t)
+    if m:
+        is_r = bool(m.group(1))
+        y = m.group(3)
+        year = int(y) if len(y) == 4 else 1900 + int(y)
+        num = "ГОСТ %s%s-%s" % ("Р " if is_r else "", m.group(2), y)
+        if is_r:
+            return "gost_r", "%s — российский ГОСТ (после 1992 г.), не советский." % num
+        if year <= 1991:
+            return "soviet", "%s — советский ГОСТ (%d г.)." % (num, year)
+        return "modern_gost", "%s — современный ГОСТ (%d г.), не советский." % (num, year)
+    if re.search(r"\bТУ\b|ТУ\s*\d", t):
+        return "tu", "Сделано по ТУ (техническим условиям завода) — это не ГОСТ."
+    if re.search(r"\bСТО\b", t):
+        return "tu", "Сделано по СТО (стандарту предприятия) — это не ГОСТ."
+    if "ГОСТ" in t:
+        return "modern_gost", "Упомянут ГОСТ, но номер не разобрать."
+    return "none", "Стандарт на фото не найден."
+
+
+def normalize(res):
+    """Привести ответ модели к ожидаемому виду (модель иногда отвечает вольно)."""
+    if not isinstance(res, dict):
+        res = {}
+    out = {}
+    for k in ("product_name", "db_key", "standard_text", "soviet_gost", "source", "comment"):
+        v = res.get(k)
+        out[k] = v.strip() if isinstance(v, str) else ("" if v is None else str(v))
+    out["db_key"] = out["db_key"].strip("[]«»\"' ").lower().replace("ё", "е")
+    pr = res.get("photo_readable", True)
+    out["photo_readable"] = pr if isinstance(pr, bool) else str(pr).strip().lower() in (
+        "true", "да", "1", "yes")
+    for k in ("ingredients", "deviations"):
+        v = res.get(k)
+        if isinstance(v, str):
+            v = [x.strip() for x in v.split(",") if x.strip()]
+        elif not isinstance(v, list):
+            v = []
+        out[k] = [str(x).strip() for x in v if str(x).strip()]
+    m = str(res.get("recipe_match", "")).strip().lower()
+    for opt in ("частичное", "полное", "неизвестно", "нет"):
+        if opt in m:
+            m = opt
+            break
+    else:
+        m = "неизвестно"
+    out["recipe_match"] = m
+    return out
+
+
+def find_db(key):
+    key = (key or "").lower().replace("ё", "е")
+    for e in GOST_DB:
+        if key and e["key"].replace("ё", "е") == key:
+            return e
+    return None
+
+
+def verdict(res):
+    """Вернуть (заголовок, цвет rgba)."""
+    kind, _ = classify_standard(res.get("standard_text", ""))
+    match = res.get("recipe_match", "неизвестно")
+    bad = res.get("deviations") or []
+    GREEN, YELLOW, RED, GREY = (0.2, 0.65, 0.3, 1), (0.85, 0.6, 0.1, 1), (0.8, 0.2, 0.2, 1), (0.45, 0.45, 0.5, 1)
+    if not res.get("photo_readable", True) and match == "неизвестно":
+        return "НЕ ВИДНО ЭТИКЕТКУ", GREY
+    if kind == "soviet" and match == "полное" and not bad:
+        return "КАК В СССР", GREEN
+    if match == "полное" and not bad:
+        return "СОСТАВ КАК В СССР", GREEN
+    if match == "нет" or len(bad) >= 2:
+        return "НЕ ПО ГОСТ СССР", RED
+    if match == "неизвестно":
+        return "НЕ ХВАТАЕТ ДАННЫХ", GREY
+    return "ЧАСТИЧНО КАК В СССР", YELLOW
+
+
+def details_text(res):
+    E = lambda s: escape_markup(str(s))
+    kind, std_note = classify_standard(res.get("standard_text", ""))
+    out = []
+    if res.get("product_name"):
+        out.append("[b]Продукт:[/b] " + E(res["product_name"]))
+    out.append("[b]Стандарт:[/b] " + E(res.get("standard_text") or "не найден"))
+    out.append(E(std_note))
+    e = find_db(res.get("db_key"))
+    if e:
+        out.append("[b]Как было в СССР (%s):[/b] %s" % (E(e["gost"]), E(e["recipe"])))
+    elif res.get("soviet_gost"):
+        out.append("[b]Советский стандарт на такой продукт:[/b] " + E(res["soviet_gost"]))
+    if res.get("ingredients"):
+        out.append("[b]Состав сейчас:[/b] " + E(", ".join(res["ingredients"])))
+    bad = res.get("deviations") or []
+    if bad:
+        out.append("[b][color=ff6666]Не как в СССР:[/color][/b] " + E(", ".join(bad)))
+    if res.get("source"):
+        out.append("[b]Откуда данные:[/b] " + E(res["source"]))
+    if res.get("comment"):
+        out.append("")
+        out.append(E(res["comment"]))
+    return "\n".join(out)
+
+
+# ---------------------------------------------------------------------------
+# Фото → байты JPEG (уменьшаем, чтобы влезло в лимит API)
+# ---------------------------------------------------------------------------
+MAX_SIDE = 1400
+
+
+def prepare_image(src_path, dst_dir):
+    """Уменьшить фото средствами Kivy (без Pillow). Вызывать в главном потоке.
+    Возвращает путь к уменьшенной копии (или исходный путь, если не вышло)."""
+    try:
+        from kivy.core.image import Image as CoreImage
+        from kivy.graphics import Fbo, Rectangle, Color, ClearColor, ClearBuffers
+        tex = CoreImage(src_path).texture
+        w, h = tex.size
+        k = min(1.0, float(MAX_SIDE) / max(w, h))
+        nw, nh = max(1, int(w * k)), max(1, int(h * k))
+        fbo = Fbo(size=(nw, nh))
+        with fbo:
+            ClearColor(1, 1, 1, 1)
+            ClearBuffers()
+            Color(1, 1, 1, 1)
+            Rectangle(texture=tex, pos=(0, 0), size=(nw, nh))
+        fbo.draw()
+        for ext in (".jpg", ".png"):
+            out = os.path.join(dst_dir, "send" + ext)
+            try:
+                if os.path.exists(out):
+                    os.remove(out)
+                fbo.texture.save(out, flipped=True)
+                if os.path.exists(out) and os.path.getsize(out) > 1000:
+                    return out
+            except Exception:
+                pass
+    except Exception:
+        pass
+    return src_path
+
+
+def image_b64(path):
+    ext = os.path.splitext(path)[1].lower()
+    mt = {".png": "image/png", ".webp": "image/webp", ".gif": "image/gif"}.get(ext, "image/jpeg")
+    with open(path, "rb") as f:
+        data = f.read()
+    if data[:8] == b"\x89PNG\r\n\x1a\n":
+        mt = "image/png"
+    elif data[:3] == b"\xff\xd8\xff":
+        mt = "image/jpeg"
+    if len(data) > 3_700_000:
+        raise RuntimeError("Фото слишком большое. Сфотографируй через кнопку «ПРОВЕРИТЬ».")
+    return base64.b64encode(data).decode("ascii"), mt
+
+
+def ssl_context():
+    try:
+        import certifi
+        return ssl.create_default_context(cafile=certifi.where())
+    except Exception:
+        return ssl.create_default_context()
+
+
+def parse_json(txt):
+    """Достать JSON-объект из ответа (на случай лишнего текста вокруг)."""
+    txt = txt.strip()
+    if txt.startswith("```"):
+        txt = txt.strip("`")
+        if txt.lower().startswith("json"):
+            txt = txt[4:]
+    try:
+        return json.loads(txt)
+    except Exception:
+        pass
+    i, j = txt.find("{"), txt.rfind("}")
+    if i >= 0 and j > i:
+        return json.loads(txt[i:j + 1])
+    raise RuntimeError("Не понял ответ. Попробуй ещё раз.")
+
+
+def _post(api_key, body):
+    req = urllib.request.Request(
+        API_URL, data=json.dumps(body).encode("utf-8"), method="POST",
+        headers={"content-type": "application/json",
+                 "x-api-key": api_key.strip(),
+                 "anthropic-version": "2026-10-21",
+                 "anthropic-beta": "server-side-fallback-2026-07-01"})
+    try:
+        with urllib.request.urlopen(req, timeout=300, context=ssl_context()) as r:
+            return json.loads(r.read().decode("utf-8"))
+    except urllib.error.HTTPError as e:
+        code = e.code
+        try:
+            msg = json.loads(e.read().decode("utf-8")).get("error", {}).get("message", "")
+        except Exception:
+            msg = ""
+        if code == 401:
+            raise RuntimeError("Ключ API не подходит. Проверь его в «Ключ».")
+        if code == 429:
+            raise RuntimeError("Слишком много запросов. Подожди минуту.")
+        if code >= 500:
+            raise RuntimeError("Сервер занят (%d). Попробуй ещё раз." % code)
+        raise RuntimeError("Ошибка %d: %s" % (code, msg))
+    except urllib.error.URLError as e:
+        raise RuntimeError("Нет интернета или сервер недоступен: %s" % e.reason)
+    except (TimeoutError, OSError) as e:
+        raise RuntimeError("Сервер долго не отвечает. Попробуй ещё раз. (%s)" % e)
+
+
+def ask_claude(api_key, path):
+    data, mt = image_b64(path)
+    messages = [{"role": "user", "content": [
+        {"type": "image", "source": {"type": "base64", "media_type": mt, "data": data}},
+        {"type": "text", "text": "Что это за продукт и сделан ли он по ГОСТ СССР? "
+                                 "Если состава и стандарта на фото нет — найди в интернете."},
+    ]}]
+    body = {
+        "model": MODEL,
+        "max_tokens": 16000,
+        "output_config": {"effort": "medium"},
+        "fallbacks": "default",
+        "system": SYSTEM,
+        "tools": [{"type": "web_search_20260209", "name": "web_search", "max_uses": 5,
+                   "user_location": {"type": "approximate", "country": "RU"}}],
+        "messages": messages,
+    }
+    resp = None
+    for _ in range(4):  # поиск в интернете может прийти частями (pause_turn)
+        resp = _post(api_key, body)
+        if resp.get("stop_reason") != "pause_turn":
+            break
+        messages.append({"role": "assistant", "content": resp.get("content", [])})
+    if resp.get("stop_reason") == "refusal":
+        raise RuntimeError("Модель отказалась отвечать на это фото. Попробуй другое фото.")
+    texts = [b.get("text", "") for b in resp.get("content", []) if b.get("type") == "text"]
+    if not "".join(texts).strip():
+        raise RuntimeError("Пустой ответ. Попробуй ещё раз.")
+    for t in reversed(texts):  # итоговый JSON обычно в последнем текстовом блоке
+        if "{" in t:
+            try:
+                return normalize(parse_json(t))
+            except Exception:
+                pass
+    return normalize(parse_json("".join(texts)))
+
+
+# ---------------------------------------------------------------------------
+# Интерфейс
+# ---------------------------------------------------------------------------
+KV = '''
+<RotCamera@Camera>:
+    angle: 0
+    canvas.before:
+        PushMatrix
+        Rotate:
+            angle: self.angle
+            origin: self.center
+    canvas.after:
+        PopMatrix
+
+<Root>:
+    orientation: "vertical"
+    padding: dp(8)
+    spacing: dp(8)
+    canvas.before:
+        Color:
+            rgba: 0.1, 0.1, 0.12, 1
+        Rectangle:
+            pos: self.pos
+            size: self.size
+    BoxLayout:
+        size_hint_y: None
+        height: dp(44)
+        spacing: dp(6)
+        Label:
+            text: "[b]Проверка ГОСТ СССР[/b]"
+            markup: True
+            font_size: "18sp"
+            halign: "left"
+            text_size: self.size
+            valign: "middle"
+        Button:
+            text: "Ключ"
+            size_hint_x: None
+            width: dp(70)
+            on_release: app.open_key()
+    FloatLayout:
+        id: cam_box
+        size_hint_y: 0.55
+    Label:
+        id: verdict
+        text: "Сфотографируй упаковку (можно просто лицевую сторону) и нажми «Проверить»"
+        markup: True
+        font_size: "16sp"
+        size_hint_y: None
+        height: dp(56)
+        text_size: self.width, None
+        halign: "center"
+        valign: "middle"
+        canvas.before:
+            Color:
+                rgba: app.vcolor
+            RoundedRectangle:
+                pos: self.pos
+                size: self.size
+                radius: [dp(10)]
+    ScrollView:
+        size_hint_y: 0.45
+        Label:
+            id: details
+            text: ""
+            markup: True
+            font_size: "14sp"
+            size_hint_y: None
+            text_size: self.width, None
+            height: self.texture_size[1] + dp(10)
+            padding: dp(6), dp(4)
+    BoxLayout:
+        size_hint_y: None
+        height: dp(64)
+        spacing: dp(6)
+        Button:
+            id: shoot
+            text: "ПРОВЕРИТЬ"
+            font_size: "20sp"
+            bold: True
+            background_normal: ""
+            background_color: 0.2, 0.5, 0.85, 1
+            on_release: app.shoot()
+        Button:
+            text: "Из галереи"
+            size_hint_x: 0.38
+            on_release: app.open_gallery()
+'''
+
+
+class Root(BoxLayout):
+    pass
+
+
+Builder.load_string(KV)
+
+
+PERMS = ["android.permission.CAMERA",
+         "android.permission.READ_MEDIA_IMAGES",
+         "android.permission.READ_EXTERNAL_STORAGE"]
+
+
+class GostApp(App):
+    from kivy.properties import ListProperty
+    vcolor = ListProperty([0.25, 0.25, 0.3, 1])
+
+    def build(self):
+        self.title = "ГОСТ"
+        self.icon = "icon.png"
+        self.root_w = Root()
+        self.cam = None
+        self.busy = False
+        Clock.schedule_once(lambda dt: self.ask_perms(), 0.3)
+        return self.root_w
+
+    # ---- разрешения ----
+    def ask_perms(self):
+        if platform != "android":
+            self.start_camera()
+            return
+        try:
+            from android.permissions import request_permissions, check_permission
+        except Exception:
+            self.start_camera()
+            return
+        if check_permission(PERMS[0]):
+            self.start_camera()
+            need = [p for p in PERMS[1:] if not check_permission(p)]
+            if need:
+                request_permissions(need)
+            return
+        self.cam_message("Разреши доступ к камере, чтобы фотографировать продукты.")
+
+        def cb(perms, grants):
+            Clock.schedule_once(lambda dt: self.start_camera(), 0)
+        request_permissions(PERMS, cb)
+
+    # ---- настройки ----
+    def cfg_path(self):
+        return os.path.join(self.user_data_dir, "gost_cfg.json")
+
+    def load_key(self):
+        try:
+            with open(self.cfg_path(), encoding="utf-8") as f:
+                k = json.load(f).get("key", "")
+                if k:
+                    return k
+        except Exception:
+            pass
+        return os.environ.get("ANTHROPIC_API_KEY", "")
+
+    def save_key(self, k):
+        try:
+            with open(self.cfg_path(), "w", encoding="utf-8") as f:
+                json.dump({"key": k.strip()}, f)
+        except Exception as e:
+            self.show_error("Не удалось сохранить ключ: %s" % e)
+
+    def open_key(self, after=None):
+        box = BoxLayout(orientation="vertical", padding=dp(10), spacing=dp(10))
+        info = Label(
+            text="Вставь ключ Claude API (начинается с sk-ant-).\n"
+                 "Взять: console.anthropic.com, раздел API Keys.\nВводится один раз.",
+            size_hint_y=None, height=dp(90), halign="center", valign="middle")
+        info.bind(width=lambda w, v: setattr(w, "text_size", (v, None)))
+        box.add_widget(info)
+        ti = TextInput(text=self.load_key(), multiline=False, size_hint_y=None,
+                       height=dp(48), password=True)
+        box.add_widget(ti)
+        btn = Button(text="Сохранить", size_hint_y=None, height=dp(52))
+        box.add_widget(btn)
+        box.add_widget(Label())
+        pop = Popup(title="Ключ API", content=box, size_hint=(0.95, 0.9),
+                    pos_hint={"top": 0.98})
+
+        def ok(*_):
+            k = ti.text.strip()
+            self.save_key(k)
+            pop.dismiss()
+            if after and k:
+                after()
+        btn.bind(on_release=ok)
+        pop.open()
+
+    # ---- камера ----
+    def cam_message(self, text):
+        box = self.root_w.ids.cam_box
+        box.clear_widgets()
+        lb = Label(text=text, halign="center", valign="middle", markup=True,
+                   size_hint=(1, 1), pos_hint={"x": 0, "y": 0})
+        lb.bind(size=lambda w, v: setattr(w, "text_size", v))
+        box.add_widget(lb)
+
+    def start_camera(self):
+        if self.cam is not None:
+            return
+        box = self.root_w.ids.cam_box
+        try:
+            from kivy.factory import Factory
+            cam = Factory.RotCamera(play=True, resolution=(1280, 720), index=0)
+            if cam.texture is None and platform != "android":
+                raise RuntimeError("нет камеры")
+        except Exception as e:
+            self.cam = None
+            self.cam_message("Камера недоступна.\nНажми «Из галереи» и выбери фото.\n\n"
+                             "[size=11sp](%s)[/size]" % escape_markup(str(e)))
+            return
+        box.clear_widgets()
+        cam.angle = -90 if platform == "android" else 0
+        cam.size_hint = (1, 1)
+        cam.pos_hint = {"x": 0, "y": 0}
+        box.add_widget(cam)
+        rot = Button(text="Повернуть", size_hint=(None, None), size=(dp(100), dp(36)),
+                     pos_hint={"right": 1, "top": 1})
+        rot.bind(on_release=lambda *_: setattr(cam, "angle", (cam.angle - 90) % 360))
+        box.add_widget(rot)
+        self.cam = cam
+
+    def snap_path(self):
+        return os.path.join(self.user_data_dir, "snap.png")
+
+    def shoot(self):
+        if self.busy:
+            return
+        if not self.cam or not self.cam.texture:
+            self.open_gallery()
+            return
+        path = self.snap_path()
+        ok = False
+        try:
+            self.cam.texture.save(path, flipped=True)
+            ok = os.path.exists(path) and os.path.getsize(path) > 1000
+        except Exception:
+            ok = False
+        if not ok:
+            try:
+                self.cam.export_to_png(path)
+                ok = os.path.exists(path) and os.path.getsize(path) > 1000
+            except Exception:
+                ok = False
+        if not ok:
+            self.show_error("Не удалось снять кадр. Сфотографируй обычной камерой "
+                            "и нажми «Из галереи».")
+            return
+        self.check(path)
+
+    # ---- галерея ----
+    def open_gallery(self):
+        if self.busy:
+            return
+        start = os.path.expanduser("~")
+        for p in ("/storage/emulated/0/DCIM/Camera", "/storage/emulated/0/DCIM",
+                  "/storage/emulated/0/Pictures", "/storage/emulated/0"):
+            if os.path.isdir(p):
+                start = p
+                break
+
+        def newest_first(files, fs):
+            dirs, fl = [], []
+            for f in files:
+                try:
+                    (dirs if fs.is_dir(f) else fl).append(f)
+                except Exception:
+                    pass
+
+            def mt(f):
+                try:
+                    return os.path.getmtime(f)
+                except Exception:
+                    return 0
+            fl.sort(key=mt, reverse=True)
+            return sorted(dirs) + fl
+
+        box = BoxLayout(orientation="vertical", spacing=dp(6))
+        fc = FileChooserListView(path=start, sort_func=newest_first,
+                                 filters=["*.jpg", "*.jpeg", "*.png", "*.webp",
+                                          "*.JPG", "*.JPEG", "*.PNG", "*.WEBP"])
+        box.add_widget(fc)
+        row = BoxLayout(size_hint_y=None, height=dp(52), spacing=dp(6))
+        b_ok = Button(text="Проверить это фото")
+        b_no = Button(text="Отмена", size_hint_x=0.4)
+        row.add_widget(b_ok)
+        row.add_widget(b_no)
+        box.add_widget(row)
+        pop = Popup(title="Выбери фото (свежие сверху)", content=box, size_hint=(0.98, 0.95))
+
+        def ok(*_):
+            sel = [s for s in fc.selection if os.path.isfile(s)]
+            if sel:
+                pop.dismiss()
+                self.check(sel[0])
+        b_ok.bind(on_release=ok)
+        b_no.bind(on_release=lambda *_: pop.dismiss())
+        fc.bind(on_submit=lambda *a: ok())
+        pop.open()
+
+    # ---- проверка ----
+    def check(self, path):
+        if self.busy:
+            return
+        key = self.load_key()
+        if not key:
+            self.open_key(after=lambda: self.check(path))
+            return
+        small = prepare_image(path, self.user_data_dir)
+        self.busy = True
+        ids = self.root_w.ids
+        ids.verdict.text = "Узнаю продукт и ищу его в интернете... (до минуты)"
+        ids.details.text = ""
+        ids.shoot.disabled = True
+        self.vcolor = [0.25, 0.25, 0.3, 1]
+
+        def work():
+            try:
+                res = ask_claude(key, small)
+                Clock.schedule_once(lambda dt: self.show_result(res))
+            except Exception as e:
+                msg = str(e) or e.__class__.__name__
+                Clock.schedule_once(lambda dt: self.show_error(msg))
+        threading.Thread(target=work, daemon=True).start()
+
+    def show_result(self, res):
+        self.busy = False
+        ids = self.root_w.ids
+        ids.shoot.disabled = False
+        title, color = verdict(res)
+        self.vcolor = list(color)
+        ids.verdict.text = "[b]%s[/b]" % escape_markup(title)
+        ids.details.text = details_text(res)
+        self.save_history(res, title)
+
+    def show_error(self, msg):
+        self.busy = False
+        ids = self.root_w.ids
+        ids.shoot.disabled = False
+        self.vcolor = [0.45, 0.45, 0.5, 1]
+        ids.verdict.text = "[b]Не получилось[/b]"
+        ids.details.text = escape_markup(msg)
+
+    def save_history(self, res, title):
+        p = os.path.join(self.user_data_dir, "gost_history.json")
+        try:
+            with open(p, encoding="utf-8") as f:
+                h = json.load(f)
+        except Exception:
+            h = []
+        h.insert(0, {"ts": int(time.time()), "verdict": title, "res": res})
+        try:
+            with open(p, "w", encoding="utf-8") as f:
+                json.dump(h[:50], f, ensure_ascii=False)
+        except Exception:
+            pass
+
+    def on_pause(self):
+        if self.cam is not None:
+            try:
+                self.cam.play = False
+            except Exception:
+                pass
+        return True
+
+    def on_resume(self):
+        if self.cam is not None:
+            try:
+                self.cam.play = True
+            except Exception:
+                pass
+
+
+if __name__ == "__main__":
+    GostApp().run()

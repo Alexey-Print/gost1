@@ -1,0 +1,45 @@
+name: Build APK
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build APK in Docker
+        run: |
+          docker run --rm \
+            --entrypoint bash \
+            -v "$PWD":/home/user/hostcwd \
+            kivy/buildozer:latest \
+            -c "cd /home/user/hostcwd && yes | buildozer android debug"
+
+      - name: Rename APK
+        run: |
+          sudo chown -R "$USER" bin
+          cp bin/*.apk bin/GOST.apk
+          ls -la bin
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: apk
+          path: bin/GOST.apk
+
+      - name: Publish release (direct download link)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest
+          name: ГОСТ — последняя сборка
+          body: Скачай GOST.apk ниже и установи на телефон.
+          prerelease: false
+          make_latest: true
+          files: bin/GOST.apk
