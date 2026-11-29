@@ -5,7 +5,7 @@ package.domain = com.aleksey
 source.dir = .
 source.include_exts = py,png,pem
 source.exclude_dirs = .github,bin,.buildozer
-version = 1.2
+version = 1.3
 requirements = python3,kivy,certifi
 icon.filename = %(source.dir)s/icon.png
 presplash.filename = %(source.dir)s/presplash.png
@@ -19,6 +19,7 @@ android.api = 33
 android.minapi = 24
 android.ndk = 25b
 android.accept_sdk_license = True
+android.gradle_dependencies = com.google.zxing:core:3.5.3
 p4a.branch = v2024.01.21
 
 [buildozer]

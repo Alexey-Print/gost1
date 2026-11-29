@@ -52,6 +52,8 @@ jobs:
           done
           cat root.crt.pem sub.crt.pem > ru_ca.pem
           openssl x509 -in root.crt.pem -noout -subject -fingerprint -sha256
+          # Закреплённый отпечаток корневого сертификата Минцифры
+          openssl x509 -in root.crt.pem -noout -fingerprint -sha256 | grep -q "D2:6D:2D:02:31:B7:C3:9F:92:CC:73:85:12:BA:54:10:35:19:E4:40:5D:68:B5:BD:70:3E:97:88:CA:8E:CF:31" || { echo "ROOT FINGERPRINT MISMATCH"; exit 1; }
           # Проверка: сервер авторизации Сбера должен подтверждаться ТОЛЬКО этим сертификатом
           out=$(echo | timeout 20 openssl s_client -connect ngw.devices.sberbank.ru:9443 -servername ngw.devices.sberbank.ru \
             -CAfile ru_ca.pem -no-CApath -no-CAstore 2>&1 || true)

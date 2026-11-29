@@ -265,7 +265,7 @@ def classify_standard(text):
         return "tu", "Сделано по СТО (стандарту предприятия) — это не ГОСТ."
     if "ГОСТ" in t:
         return "modern_gost", "Упомянут ГОСТ, но номер не разобрать."
-    return "none", "Стандарт на фото не найден."
+    return "none", "Номер стандарта не найден."
 
 
 def normalize(res):
@@ -547,8 +547,9 @@ EXTRACT = (
 )
 
 OFF_HOSTS = ["https://ru.openfoodfacts.org", "https://world.openfoodfacts.org"]
-OFF_FIELDS = "code,product_name,product_name_ru,brands,quantity,ingredients_text_ru,ingredients_text"
-UA = "GOST-proverka/1.2 (Android; open source)"
+OFF_FIELDS = ("code,product_name,product_name_ru,brands,quantity,ingredients_text_ru,"
+              "ingredients_text,categories,generic_name_ru,generic_name")
+UA = "GOST-proverka/1.3 (Android; open source)"
 
 
 def _get_json(url, timeout=20):
@@ -564,7 +565,9 @@ def _off_item(p):
         return None
     return {"name": name, "brand": (p.get("brands") or "").strip(),
             "quantity": (p.get("quantity") or "").strip(),
-            "ingredients": ing[:700], "barcode": p.get("code", "")}
+            "ingredients": ing[:700], "barcode": p.get("code", ""),
+            "category": " ".join(x for x in (p.get("generic_name_ru") or p.get("generic_name") or "",
+                                              (p.get("categories") or "")[:200]) if x)}
 
 
 def search_off(info):
@@ -606,6 +609,199 @@ def search_off(info):
 _dead_models = set()  # модели, у которых кончился лимит (до перезапуска приложения)
 
 
+# ---------------------------------------------------------------------------
+# Режим без ключа: штрихкод → Open Food Facts → проверка состава по правилам
+# ---------------------------------------------------------------------------
+def luma_variants(path, max_side=1600):
+    """Яркость фото (0° и 90°) для поиска штрихкода. Вызывать в главном потоке (OpenGL)."""
+    out = []
+    try:
+        from kivy.core.image import Image as CoreImage
+        from kivy.graphics import (Fbo, Rectangle, Color, ClearColor, ClearBuffers,
+                                   PushMatrix, PopMatrix, Rotate)
+        tex = CoreImage(path).texture
+        w, h = tex.size
+        k = min(1.0, float(max_side) / max(w, h))
+        w, h = max(1, int(w * k)), max(1, int(h * k))
+        for ang in (0, 90):
+            fw, fh = (w, h) if ang == 0 else (h, w)
+            fbo = Fbo(size=(fw, fh))
+            with fbo:
+                ClearColor(1, 1, 1, 1)
+                ClearBuffers()
+                Color(1, 1, 1, 1)
+                PushMatrix()
+                Rotate(angle=ang, origin=(fw / 2.0, fh / 2.0))
+                Rectangle(texture=tex, pos=((fw - w) / 2.0, (fh - h) / 2.0), size=(w, h))
+                PopMatrix()
+            fbo.draw()
+            out.append((bytes(fbo.pixels[1::4]), fw, fh))  # зелёный канал ≈ яркость
+    except Exception:
+        pass
+    return out
+
+
+_zx = {}
+
+
+def decode_barcode(variants):
+    """Распознать штрихкод на телефоне (библиотека ZXing). Без интернета."""
+    try:
+        if not _zx:
+            from jnius import autoclass
+            _zx.update(
+                src=autoclass("com.google.zxing.PlanarYUVLuminanceSource"),
+                bb=autoclass("com.google.zxing.BinaryBitmap"),
+                hb=autoclass("com.google.zxing.common.HybridBinarizer"),
+                reader=autoclass("com.google.zxing.MultiFormatReader"),
+                hm=autoclass("java.util.HashMap"),
+                dht=autoclass("com.google.zxing.DecodeHintType"),
+                jbool=autoclass("java.lang.Boolean"))
+    except Exception:
+        return None
+    for luma, w, h in variants:
+        try:
+            src = _zx["src"](luma, w, h, 0, 0, w, h, False)
+            hints = _zx["hm"]()
+            hints.put(_zx["dht"].TRY_HARDER, _zx["jbool"].TRUE)
+            txt = _zx["reader"]().decode(_zx["bb"](_zx["hb"](src)), hints).getText()
+            code = re.sub(r"\D", "", txt or "")
+            if len(code) in (8, 12, 13, 14):
+                return code
+        except Exception:
+            continue
+    return None
+
+
+def off_by_barcode(code):
+    for host in OFF_HOSTS:
+        try:
+            d = _get_json("%s/api/v2/product/%s.json?fields=%s" % (host, code, OFF_FIELDS))
+        except Exception:
+            continue
+        p = d.get("product") or {}
+        if p:
+            name = (p.get("product_name_ru") or p.get("product_name") or "").strip()
+            it = _off_item(p) or {"name": name, "brand": (p.get("brands") or "").strip(),
+                                  "quantity": "", "ingredients": "", "barcode": code,
+                                  "category": (p.get("categories") or "")}
+            return it
+    return None
+
+
+# слова-признаки продукта → ключ в базе
+KW = [
+    ("сгущ", "сгущёнка"), ("масло слив", "масло сливочное"), ("сливочное масло", "масло сливочное"),
+    ("докторск", "докторская"), ("молочные сосиски", "молочные сосиски"),
+    ("сосиски молочн", "молочные сосиски"), ("говядина туш", "тушёнка"), ("тушён", "тушёнка"),
+    ("тушен", "тушёнка"), ("свинина туш", "свинина тушёная"), ("шоколад", "шоколад"),
+    ("мармелад", "мармелад"), ("горош", "горошек"), ("сметан", "сметана"), ("пломбир", "пломбир"),
+    ("бородинск", "бородинский"), ("чай", "чай"), ("томатная паста", "томатная паста"),
+    ("кефир", "кефир"), ("ряженк", "ряженка"), ("творог", "творог"), ("сыр", "сыр"),
+    ("любительск", "любительская"), ("колбаса молочн", "молочная колбаса"),
+    ("сервелат", "сервелат"), ("шпрот", "шпроты"), ("кильк", "килька в томате"),
+    ("сайр", "сайра"), ("кабачков", "кабачковая икра"), ("майонез", "майонез"),
+    ("подсолнечное масло", "подсолнечное масло"), ("масло подсолн", "подсолнечное масло"),
+    ("какао", "какао"), ("мёд", "мёд"), ("мед ", "мёд"), ("зефир", "зефир"), ("халв", "халва"),
+    ("батон", "батон"), ("лимонад", "лимонад"), ("молоко", "молоко"),
+]
+# что считается «не как в СССР» в любом продукте (корень слова → как назвать)
+BAD = [
+    ("пальм", "пальмовое масло"), ("растительн", "растительный жир"),
+    ("заменител", "заменитель молочного жира"), ("соев", "соя"), ("соя", "соя"),
+    ("крахмал", "крахмал"), ("каррагинан", "каррагинан"), ("ароматизатор", "ароматизатор"),
+    ("усилител", "усилитель вкуса"), ("глутамат", "глутамат натрия"),
+    ("консервант", "консервант"), ("сорбат", "консервант (сорбат)"),
+    ("бензоат", "консервант (бензоат)"), ("краситель", "краситель"),
+    ("загустител", "загуститель"), ("стабилизатор", "стабилизатор"),
+    ("эквивалент масла какао", "эквивалент масла какао"), ("мсм", "механически обваленное мясо"),
+    ("механической обвалки", "механически обваленное мясо"), ("птиц", "мясо птицы"),
+    ("курин", "мясо птицы"), ("сухое молоко", "сухое молоко"), ("сухого молока", "сухое молоко"),
+    ("молоко сухое", "сухое молоко"), ("молоко цельное сухое", "сухое молоко"),
+    ("сахарозаменител", "сахарозаменитель"), ("аспартам", "сахарозаменитель"),
+    ("глюкозно-фруктоз", "глюкозно-фруктозный сироп"), ("желатин", "желатин"),
+]
+# что допускалось в советской рецептуре конкретного продукта
+ALLOW = {
+    "докторская": ["сухое молоко"], "молочные сосиски": ["сухое молоко"],
+    "молочная колбаса": ["сухое молоко"],
+    "пломбир": ["стабилизатор", "желатин", "сухое молоко"],
+    "шпроты": ["растительный жир"], "килька в томате": ["растительный жир"],
+    "кабачковая икра": ["растительный жир"], "майонез": ["сухое молоко", "растительный жир"],
+    "подсолнечное масло": ["растительный жир"], "халва": ["растительный жир"],
+    "батон": ["растительный жир"],
+}
+E_OK = {"250", "330", "322", "500", "509", "270", "296", "440"}  # нитрит, кислоты, лецитин, сода, CaCl2, пектин
+
+
+def find_key(text):
+    t = " " + (text or "").lower().replace("ё", "е") + " "
+    for kw, key in KW:
+        if kw.replace("ё", "е") in t:
+            return key
+    return ""
+
+
+def rule_check(item):
+    """Проверить состав по правилам, без нейросети. Возвращает результат как у нейросети."""
+    name = " ".join(x for x in (item.get("brand"), item.get("name")) if x).strip()
+    ing = (item.get("ingredients") or "").strip()
+    key = find_key(item.get("name", "") + " " + item.get("category", ""))
+    e = find_db(key)
+    allowed = set(ALLOW.get(key, []))
+    low = ing.lower().replace("ё", "е")
+    dev = []
+    for root, label in BAD:
+        if root in low and label not in allowed and label not in dev:
+            if root in ("растительн",) and key in ("шоколад",) and "масло какао" in low \
+                    and "растительн" not in low.replace("масло какао", ""):
+                continue
+            dev.append(label)
+    for m in re.finditer(r"(?<![a-zа-я0-9])[еe]\s?-?\s?(\d{3,4}[a-z]?)", low):
+        code = m.group(1)
+        if code[:3] not in E_OK and ("Е" + code) not in dev:
+            dev.append("Е" + code)
+    std = ""
+    mm = GOST_RE.search(ing.upper()) or re.search(r"(ТУ|СТО)\s*[\d.\-]+", ing.upper())
+    if mm:
+        std = mm.group(0)
+    if not ing:
+        match = "неизвестно"
+    elif not dev:
+        match = "полное" if e else "неизвестно"
+    elif len(dev) == 1:
+        match = "частичное"
+    else:
+        match = "нет"
+    items = [x.strip() for x in re.split(r",(?![^()]*\))", ing) if x.strip()][:25]
+    if not ing:
+        comment = ("Товар найден, но состава в базе нет. Сфотографируй состав на упаковке "
+                   "или введи ключ GigaChat для проверки по фото.")
+    elif not e:
+        comment = ("Этого вида продукта нет в базе советских рецептур, проверил только "
+                   "на добавки, которых в СССР не было.")
+    elif dev:
+        comment = "В составе есть то, чего не было в советской рецептуре."
+    else:
+        comment = "Состав совпадает с советской рецептурой."
+    comment += " Проверка по штрихкоду, без нейросети."
+    return normalize({
+        "photo_readable": True, "product_name": name or "товар " + item.get("barcode", ""),
+        "db_key": key if e else "", "standard_text": std, "ingredients": items,
+        "deviations": dev, "recipe_match": match, "soviet_gost": (e or {}).get("gost", ""),
+        "source": "Open Food Facts (штрихкод %s)" % item.get("barcode", ""), "comment": comment,
+    })
+
+
+def check_by_barcode(code):
+    item = off_by_barcode(code)
+    if not item:
+        raise RuntimeError("Штрихкод %s прочитан, но такого товара нет в базе Open Food Facts.\n"
+                           "Введи ключ GigaChat (кнопка «Ключ») — тогда проверю по фото "
+                           "упаковки или состава." % code)
+    return rule_check(item)
+
+
 def _chat(token, messages, max_tokens=2000):
     last = None
     for model in [m for m in MODELS if m not in _dead_models] or MODELS:
@@ -633,7 +829,7 @@ def _chat(token, messages, max_tokens=2000):
     raise last or RuntimeError("Нет доступной модели GigaChat.")
 
 
-def ask_ai(auth_key, path, progress=None):
+def ask_ai(auth_key, path, progress=None, barcode=None):
     say = progress or (lambda t: None)
     token = get_token(auth_key)
     fid = upload_image(token, path)
@@ -648,6 +844,8 @@ def ask_ai(auth_key, path, progress=None):
             raise
         except Exception:
             info = {}
+        if barcode:
+            info["barcode"] = barcode
         found = []
         if len((info.get("ingredients_text") or "").strip()) < 15:
             say("Ищу состав в базе продуктов...")
@@ -727,7 +925,7 @@ KV = '''
         size_hint_y: 0.55
     Label:
         id: verdict
-        text: "Сфотографируй упаковку (можно просто лицевую сторону) и нажми «Проверить»"
+        text: "Сфотографируй штрихкод товара и нажми «Проверить».\\nС ключом GigaChat — любую сторону упаковки."
         markup: True
         font_size: "16sp"
         size_hint_y: None
@@ -994,21 +1192,30 @@ class GostApp(App):
         if self.busy:
             return
         key = self.load_key()
-        if not key:
-            self.open_key(after=lambda: self.check(path))
+        code = decode_barcode(luma_variants(path))
+        if not key and not code:
+            self.show_error("Не вижу штрихкод на фото.\n\nБез ключа приложение проверяет по "
+                            "штрихкоду: сфотографируй его крупно и ровно.\n\nС ключом GigaChat "
+                            "(кнопка «Ключ», бесплатно) можно фотографировать упаковку или состав.")
+            self.vcolor = [0.45, 0.45, 0.5, 1]
+            self.root_w.ids.verdict.text = "[b]Нет штрихкода[/b]"
             return
-        small = prepare_image(path, self.user_data_dir)
+        small = prepare_image(path, self.user_data_dir) if key else path
         self.busy = True
         ids = self.root_w.ids
-        ids.verdict.text = "Смотрю фото и сверяю с ГОСТ СССР... (до минуты)"
+        ids.verdict.text = ("Смотрю фото и сверяю с ГОСТ СССР... (до минуты)" if key
+                            else "Штрихкод %s, ищу товар..." % code)
         ids.details.text = ""
         ids.shoot.disabled = True
         self.vcolor = [0.25, 0.25, 0.3, 1]
 
         def work():
             try:
-                res = ask_ai(key, small, progress=lambda t: Clock.schedule_once(
-                    lambda dt: setattr(self.root_w.ids.verdict, "text", t)))
+                if key:
+                    res = ask_ai(key, small, barcode=code, progress=lambda t: Clock.schedule_once(
+                        lambda dt: setattr(self.root_w.ids.verdict, "text", t)))
+                else:
+                    res = check_by_barcode(code)
                 Clock.schedule_once(lambda dt: self.show_result(res))
             except Exception as e:
                 msg = str(e) or e.__class__.__name__
