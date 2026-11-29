@@ -209,15 +209,17 @@ SYSTEM = (
     "Тебе присылают фото продукта — чаще всего просто лицевую сторону упаковки "
     "(бренд, название), иногда этикетку с составом.\n"
     "1) Определи по фото бренд, название, вид продукта, жирность/вес, если видно.\n"
-    "2) Если стандарт (ГОСТ/ТУ/СТО) или состав на фото не видны — вспомни, что знаешь "
-    "об этом бренде и продукте (по какому стандарту и с каким составом его обычно выпускают). "
-    "Если не знаешь точно — так и скажи, не выдумывай.\n"
+    "2) Если стандарт (ГОСТ/ТУ/СТО) или состав на фото не видны — возьми их из найденных "
+    "в базе Open Food Facts данных (их пришлют вместе с фото), выбрав запись именно этого "
+    "бренда и вида продукта. Если подходящей записи нет — вспомни, что знаешь об этом "
+    "бренде, но не выдумывай.\n"
     "3) Сравни состав с классической советской рецептурой. Сначала ищи продукт в базе ниже; "
     "если его нет — опирайся на свои знания о советских ГОСТ и напиши в комментарии «по памяти».\n"
     "В deviations перечисли всё, чего не было в советской рецептуре "
     "(растительные/пальмовые жиры, соя, крахмал, Е-добавки, ароматизаторы и т.п.). "
     "В standard_text впиши стандарт точно как на упаковке (или как обычно у этого бренда). "
-    "В source напиши, откуда данные: «с фото» или «по знаниям о бренде». Не выдумывай: "
+    "В source напиши, откуда данные: «с фото», «Open Food Facts» или «по знаниям о бренде». "
+    "Не выдумывай: "
     "если не знаешь — оставь пусто и recipe_match «неизвестно». "
     "Комментарий — 1–3 простых предложения для обычного покупателя, по-русски.\n\n"
     "Ответ дай ТОЛЬКО одним JSON-объектом без пояснений, с полями: "
@@ -230,7 +232,7 @@ SYSTEM = (
         "deviations": ["чего не было в СССР"],
         "recipe_match": "полное | частичное | нет | неизвестно",
         "soviet_gost": "советский ГОСТ на такой продукт",
-        "source": "с фото / по знаниям о бренде",
+        "source": "с фото / Open Food Facts / по знаниям о бренде",
         "comment": "вывод для покупателя",
     }, ensure_ascii=False) +
     "\n\nБаза советских рецептур:\n" + db_text()
@@ -530,44 +532,147 @@ def delete_file(token, fid):
         pass
 
 
-def ask_ai(auth_key, path):
+EXTRACT = (
+    "На фото продукт из магазина. Перепиши, что видно на упаковке, и ответь ТОЛЬКО одним "
+    "JSON-объектом с полями: "
+    + json.dumps({
+        "brand": "бренд/производитель или пусто",
+        "name": "название продукта как на упаковке",
+        "kind": "что это за продукт простыми словами (масло сливочное, сгущёнка...)",
+        "fat_weight": "жирность/вес, если видно",
+        "barcode": "цифры штрихкода, если видны полностью, иначе пусто",
+        "standard_text": "ГОСТ/ТУ/СТО, если напечатан, иначе пусто",
+        "ingredients_text": "состав, если напечатан на фото, иначе пусто",
+    }, ensure_ascii=False)
+)
+
+OFF_HOSTS = ["https://ru.openfoodfacts.org", "https://world.openfoodfacts.org"]
+OFF_FIELDS = "code,product_name,product_name_ru,brands,quantity,ingredients_text_ru,ingredients_text"
+UA = "GOST-proverka/1.2 (Android; open source)"
+
+
+def _get_json(url, timeout=20):
+    req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept": "application/json"})
+    with urllib.request.urlopen(req, timeout=timeout, context=ssl_context()) as r:
+        return json.loads(r.read().decode("utf-8", "replace"))
+
+
+def _off_item(p):
+    ing = (p.get("ingredients_text_ru") or p.get("ingredients_text") or "").strip()
+    name = (p.get("product_name_ru") or p.get("product_name") or "").strip()
+    if not ing or not name:
+        return None
+    return {"name": name, "brand": (p.get("brands") or "").strip(),
+            "quantity": (p.get("quantity") or "").strip(),
+            "ingredients": ing[:700], "barcode": p.get("code", "")}
+
+
+def search_off(info):
+    """Найти товар в открытой базе Open Food Facts (бесплатно, без ключа)."""
+    from urllib.parse import quote
+    found = []
+    code = re.sub(r"\D", "", info.get("barcode") or "")
+    if len(code) in (8, 12, 13, 14):
+        for host in OFF_HOSTS:
+            try:
+                d = _get_json("%s/api/v2/product/%s.json?fields=%s" % (host, code, OFF_FIELDS))
+                it = _off_item(d.get("product") or {})
+                if it:
+                    return [it]
+            except Exception:
+                pass
+    queries = []
+    q1 = " ".join(x for x in (info.get("brand"), info.get("name")) if x).strip()
+    q2 = " ".join(x for x in (info.get("brand"), info.get("kind")) if x).strip()
+    for q in (q1, q2):
+        if q and q not in queries:
+            queries.append(q)
+    for q in queries:
+        for host in OFF_HOSTS:
+            try:
+                d = _get_json("%s/cgi/search.pl?search_terms=%s&search_simple=1&action=process"
+                              "&json=1&page_size=8&fields=%s" % (host, quote(q), OFF_FIELDS))
+            except Exception:
+                continue
+            for p in d.get("products") or []:
+                it = _off_item(p)
+                if it and it not in found:
+                    found.append(it)
+            if found:
+                return found[:5]
+    return found[:5]
+
+
+_dead_models = set()  # модели, у которых кончился лимит (до перезапуска приложения)
+
+
+def _chat(token, messages, max_tokens=2000):
+    last = None
+    for model in [m for m in MODELS if m not in _dead_models] or MODELS:
+        body = {"model": model, "temperature": 0.1, "max_tokens": max_tokens,
+                "messages": messages}
+        try:
+            resp = _request(API_BASE + "/chat/completions",
+                            data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
+                            headers={"Authorization": "Bearer " + token,
+                                     "Content-Type": "application/json",
+                                     "Accept": "application/json"}, timeout=180)
+        except ApiError as e:
+            last = e
+            if e.code in (402, 403, 404):  # лимит модели кончился / модель недоступна
+                _dead_models.add(model)
+                continue
+            raise
+        ch = (resp.get("choices") or [{}])[0]
+        if ch.get("finish_reason") == "blacklist":
+            raise RuntimeError("Нейросеть не стала отвечать на это фото. Попробуй другое.")
+        txt = (ch.get("message") or {}).get("content") or ""
+        if not txt.strip():
+            raise RuntimeError("Пустой ответ. Попробуй ещё раз.")
+        return txt
+    raise last or RuntimeError("Нет доступной модели GigaChat.")
+
+
+def ask_ai(auth_key, path, progress=None):
+    say = progress or (lambda t: None)
     token = get_token(auth_key)
     fid = upload_image(token, path)
     try:
-        last = None
-        for model in MODELS:
-            body = {
-                "model": model,
-                "temperature": 0.1,
-                "max_tokens": 2000,
-                "messages": [
-                    {"role": "system", "content": SYSTEM},
-                    {"role": "user",
-                     "content": "Что это за продукт и сделан ли он по ГОСТ СССР? "
-                                "Ответь одним JSON-объектом.",
-                     "attachments": [fid]},
-                ],
-            }
+        say("Читаю упаковку...")
+        try:
+            info = parse_json(_chat(token, [
+                {"role": "user", "content": EXTRACT, "attachments": [fid]}], 800))
+            if not isinstance(info, dict):
+                info = {}
+        except ApiError:
+            raise
+        except Exception:
+            info = {}
+        found = []
+        if len((info.get("ingredients_text") or "").strip()) < 15:
+            say("Ищу состав в базе продуктов...")
             try:
-                resp = _request(API_BASE + "/chat/completions",
-                                data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
-                                headers={"Authorization": "Bearer " + token,
-                                         "Content-Type": "application/json",
-                                         "Accept": "application/json"}, timeout=180)
-            except ApiError as e:
-                last = e
-                if e.code in (402, 403, 404):  # лимит модели кончился / модель недоступна
-                    continue
-                raise
-            ch = (resp.get("choices") or [{}])[0]
-            txt = (ch.get("message") or {}).get("content") or ""
-            if ch.get("finish_reason") == "blacklist":
-                raise RuntimeError("Нейросеть не стала отвечать на это фото. Попробуй другое.")
-            if not txt.strip():
-                raise RuntimeError("Пустой ответ. Попробуй ещё раз.")
-            res = normalize(parse_json(txt))
-            return res
-        raise last or RuntimeError("Нет доступной модели GigaChat.")
+                found = search_off(info)
+            except Exception:
+                found = []
+        say("Сверяю с ГОСТ СССР...")
+        extra = "Что видно на фото: " + json.dumps(info, ensure_ascii=False)
+        if found:
+            extra += ("\nНайдено в базе Open Food Facts (выбери запись этого бренда и вида, "
+                      "если подходит): " + json.dumps(found, ensure_ascii=False))
+        else:
+            extra += "\nВ базе Open Food Facts этот товар не найден."
+        txt = _chat(token, [
+            {"role": "system", "content": SYSTEM},
+            {"role": "user", "content": extra + "\n\nЧто это за продукт и сделан ли он по "
+                                                  "ГОСТ СССР? Ответь одним JSON-объектом.",
+             "attachments": [fid]},
+        ])
+        res = normalize(parse_json(txt))
+        if not found and not res.get("ingredients"):
+            res["comment"] = ((res.get("comment") or "") + " Состав не нашёлся — "
+                              "сфотографируй заднюю сторону упаковки с составом.").strip()
+        return res
     finally:
         delete_file(token, fid)
 
@@ -902,7 +1007,8 @@ class GostApp(App):
 
         def work():
             try:
-                res = ask_ai(key, small)
+                res = ask_ai(key, small, progress=lambda t: Clock.schedule_once(
+                    lambda dt: setattr(self.root_w.ids.verdict, "text", t)))
                 Clock.schedule_once(lambda dt: self.show_result(res))
             except Exception as e:
                 msg = str(e) or e.__class__.__name__
