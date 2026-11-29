@@ -26,6 +26,7 @@ MODELS = ["GigaChat-2-Max", "GigaChat-2-Pro"]
 OAUTH_URL = "https://ngw.devices.sberbank.ru:9443/api/v2/oauth"
 API_BASE = "https://api.giga.chat/v1"
 SCOPE = "GIGACHAT_API_PERS"  # физлица, бесплатный пакет
+KEY_URL = "https://developers.sber.ru/docs/ru/gigachat/individuals-quickstart"
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 # ---------------------------------------------------------------------------
@@ -549,7 +550,7 @@ EXTRACT = (
 OFF_HOSTS = ["https://ru.openfoodfacts.org", "https://world.openfoodfacts.org"]
 OFF_FIELDS = ("code,product_name,product_name_ru,brands,quantity,ingredients_text_ru,"
               "ingredients_text,categories,generic_name_ru,generic_name")
-UA = "GOST-proverka/1.3 (Android; open source)"
+UA = "GOST-proverka/1.4 (Android; open source)"
 
 
 def _get_json(url, timeout=20):
@@ -1038,15 +1039,38 @@ class GostApp(App):
         except Exception as e:
             self.show_error("Не удалось сохранить ключ: %s" % e)
 
+    def open_url(self, url):
+        try:
+            if platform == "android":
+                from jnius import autoclass, cast
+                Intent = autoclass("android.content.Intent")
+                Uri = autoclass("android.net.Uri")
+                act = autoclass("org.kivy.android.PythonActivity").mActivity
+                it = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+                cast("android.app.Activity", act).startActivity(it)
+            else:
+                import webbrowser
+                webbrowser.open(url)
+        except Exception as e:
+            self.show_error("Не удалось открыть браузер: %s\nАдрес: %s" % (e, url))
+
     def open_key(self, after=None):
-        box = BoxLayout(orientation="vertical", padding=dp(10), spacing=dp(10))
+        box = BoxLayout(orientation="vertical", padding=dp(10), spacing=dp(8))
         info = Label(
-            text="Вставь «Ключ авторизации» GigaChat API.\n"
-                 "Взять: developers.sber.ru → войти по Сбер ID → GigaChat API → "
-                 "«Получить ключ» (для физлиц бесплатно).\nВводится один раз.",
-            size_hint_y=None, height=dp(110), halign="center", valign="middle")
+            text="Ключ GigaChat — бесплатно, один раз, 2–3 минуты:\n"
+                 "1) Нажми «Получить ключ» — откроется сайт Сбера.\n"
+                 "2) Войди по Сбер ID, открой GigaChat API.\n"
+                 "3) Нажми «Получить ключ» и скопируй «Ключ авторизации».\n"
+                 "4) Вернись сюда, нажми «Вставить из буфера», потом «Сохранить».\n\n"
+                 "Без ключа тоже работает — по штрихкоду.",
+            size_hint_y=None, height=dp(170), halign="left", valign="top")
         info.bind(width=lambda w, v: setattr(w, "text_size", (v, None)))
+        info.bind(texture_size=lambda w, v: setattr(w, "height", v[1] + dp(6)))
         box.add_widget(info)
+        b_get = Button(text="Получить ключ (сайт Сбера)", size_hint_y=None, height=dp(52),
+                       background_normal="", background_color=(0.13, 0.63, 0.35, 1))
+        b_get.bind(on_release=lambda *_: self.open_url(KEY_URL))
+        box.add_widget(b_get)
         ti = TextInput(text=self.load_key(), multiline=False, size_hint_y=None,
                        height=dp(48), password=True)
         box.add_widget(ti)
