@@ -90,6 +90,104 @@ GOST_DB = [
      "gost": "ГОСТ 3343-89", "modern": "ГОСТ 3343-2017",
      "recipe": "томаты (иногда соль)",
      "bad": "крахмал, загустители, красители, сахар, консерванты"},
+    # --- без номера ГОСТ в базе: номер подскажет модель, рецептура классическая ---
+    {"key": "молоко", "name": "Молоко питьевое пастеризованное",
+     "gost": "ГОСТ 13277-79", "modern": "ГОСТ 31450-2013",
+     "recipe": "молоко коровье нормализованное",
+     "bad": "сухое (восстановленное) молоко, растительные жиры, стабилизаторы, консерванты"},
+    {"key": "кефир", "name": "Кефир",
+     "gost": "", "modern": "ГОСТ 31454-2012",
+     "recipe": "молоко нормализованное, закваска на кефирных грибках",
+     "bad": "сухое молоко, растительные жиры, стабилизаторы, крахмал, «кефирный продукт»"},
+    {"key": "ряженка", "name": "Ряженка",
+     "gost": "", "modern": "ГОСТ 31455-2012",
+     "recipe": "молоко топлёное (можно со сливками), закваска (термофильный стрептококк)",
+     "bad": "растительные жиры, крахмал, стабилизаторы, красители, ароматизаторы"},
+    {"key": "творог", "name": "Творог",
+     "gost": "", "modern": "ГОСТ 31453-2013",
+     "recipe": "молоко нормализованное или обезжиренное, закваска, сычужный фермент "
+               "(хлористый кальций)",
+     "bad": "растительные жиры, сухое молоко, крахмал, стабилизаторы, консерванты, "
+            "«творожный продукт»"},
+    {"key": "сыр", "name": "Сыр твёрдый (Российский, Голландский, Пошехонский)",
+     "gost": "", "modern": "ГОСТ 32260-2013",
+     "recipe": "молоко коровье, закваска, сычужный фермент, соль, хлористый кальций",
+     "bad": "растительные жиры, пальмовое масло, «сырный продукт», крахмал, ароматизаторы"},
+    {"key": "любительская", "name": "Колбаса вареная «Любительская»",
+     "gost": "ГОСТ 23670-79", "modern": "ГОСТ Р 52196-2011",
+     "recipe": "говядина, свинина полужирная, шпик, соль, сахар, перец, мускатный орех, "
+               "нитрит натрия",
+     "bad": "соевый белок, крахмал, каррагинан, мясо птицы, механически обваленное мясо, "
+            "глутамат натрия, ароматизаторы"},
+    {"key": "молочная колбаса", "name": "Колбаса вареная «Молочная»",
+     "gost": "ГОСТ 23670-79", "modern": "ГОСТ Р 52196-2011",
+     "recipe": "говядина, свинина, молоко коровье или сухое, яйца или меланж, соль, сахар, "
+               "мускатный орех, нитрит натрия",
+     "bad": "соевый белок, крахмал, каррагинан, мясо птицы, механически обваленное мясо, "
+            "глутамат натрия, ароматизаторы"},
+    {"key": "сервелат", "name": "Сервелат (варёно-копчёная колбаса)",
+     "gost": "ГОСТ 16351-86", "modern": "ГОСТ 33708-2015",
+     "recipe": "говядина, свинина полужирная, шпик, соль, сахар, перец, мускатный орех, "
+               "нитрит натрия",
+     "bad": "соевый белок, крахмал, каррагинан, мясо птицы, жидкий дым, глутамат натрия, "
+            "ароматизаторы"},
+    {"key": "свинина тушёная", "name": "Свинина тушёная",
+     "gost": "ГОСТ 697-84", "modern": "ГОСТ 32125-2013",
+     "recipe": "свинина, жир свиной, лук репчатый, соль, перец чёрный, лавровый лист",
+     "bad": "соевый белок, крахмал, мясо птицы, шкурка, ароматизаторы, загустители, "
+            "глутамат натрия"},
+    {"key": "шпроты", "name": "Шпроты в масле",
+     "gost": "", "modern": "ГОСТ 7457-2015",
+     "recipe": "шпроты (килька) горячего копчения, масло растительное",
+     "bad": "жидкий дым, ароматизаторы, красители, усилители вкуса"},
+    {"key": "килька в томате", "name": "Килька в томатном соусе",
+     "gost": "", "modern": "",
+     "recipe": "килька, томатное пюре, масло растительное, сахар, соль, специи",
+     "bad": "крахмал, загустители, ароматизаторы, усилители вкуса"},
+    {"key": "сайра", "name": "Сайра натуральная",
+     "gost": "", "modern": "",
+     "recipe": "сайра, соль (перец, лавровый лист)",
+     "bad": "масло, загустители, ароматизаторы, усилители вкуса"},
+    {"key": "кабачковая икра", "name": "Икра кабачковая",
+     "gost": "", "modern": "ГОСТ 2654-2017",
+     "recipe": "кабачки, томатная паста, морковь, лук, масло растительное, соль, сахар, "
+               "перец, зелень",
+     "bad": "крахмал, загустители, консерванты, усилители вкуса, ароматизаторы"},
+    {"key": "майонез", "name": "Майонез «Провансаль»",
+     "gost": "", "modern": "ГОСТ 31761-2012",
+     "recipe": "масло подсолнечное, яичный порошок, молоко сухое, горчичный порошок, "
+               "сахар, соль, уксус, сода",
+     "bad": "крахмал, загустители, консерванты (сорбат, бензоат), ароматизаторы, "
+            "«майонезный соус»"},
+    {"key": "подсолнечное масло", "name": "Масло подсолнечное",
+     "gost": "ГОСТ 1129-73", "modern": "ГОСТ 1129-2013",
+     "recipe": "масло подсолнечное",
+     "bad": "смесь масел, ароматизаторы"},
+    {"key": "какао", "name": "Какао-порошок",
+     "gost": "ГОСТ 108-76", "modern": "ГОСТ 108-2014",
+     "recipe": "какао-порошок (из какао тёртого)",
+     "bad": "сахар, сухое молоко, ароматизаторы, «какао-напиток»"},
+    {"key": "мёд", "name": "Мёд натуральный",
+     "gost": "ГОСТ 19792-87", "modern": "ГОСТ 19792-2017",
+     "recipe": "мёд натуральный пчелиный",
+     "bad": "сахарный или инвертный сироп, крахмал, ароматизаторы"},
+    {"key": "зефир", "name": "Зефир",
+     "gost": "", "modern": "ГОСТ 6441-2014",
+     "recipe": "сахар, пюре яблочное, белок яичный, агар или пектин, патока",
+     "bad": "желатин, синтетические красители, ароматизаторы, глюкозно-фруктозный сироп"},
+    {"key": "халва", "name": "Халва подсолнечная",
+     "gost": "", "modern": "ГОСТ 6502-2014",
+     "recipe": "ядро подсолнечника, сахар, патока, корень солодки или мыльный корень",
+     "bad": "растительные жиры, пальмовое масло, ароматизаторы"},
+    {"key": "батон", "name": "Батон нарезной",
+     "gost": "ГОСТ 27844-88", "modern": "",
+     "recipe": "мука пшеничная высшего сорта, дрожжи, соль, сахар, маргарин или масло, вода",
+     "bad": "улучшители, консерванты, усилители, ароматизаторы"},
+    {"key": "лимонад", "name": "Лимонад («Буратино», «Дюшес», «Тархун»)",
+     "gost": "", "modern": "",
+     "recipe": "вода, сахар, лимонная кислота, натуральные настои и эссенции",
+     "bad": "сахарозаменители (аспартам, ацесульфам), консерванты (бензоат), "
+            "синтетические красители"},
 ]
 
 
@@ -97,7 +195,8 @@ def db_text():
     rows = []
     for e in GOST_DB:
         rows.append("- [%s] %s — %s. Состав: %s. Не допускалось: %s."
-                    % (e["key"], e["name"], e["gost"], e["recipe"], e["bad"]))
+                    % (e["key"], e["name"], e["gost"] or "советский стандарт (номер вспомни сам)",
+                       e["recipe"], e["bad"]))
     return "\n".join(rows)
 
 
@@ -230,7 +329,9 @@ def details_text(res):
     out.append(E(std_note))
     e = find_db(res.get("db_key"))
     if e:
-        out.append("[b]Как было в СССР (%s):[/b] %s" % (E(e["gost"]), E(e["recipe"])))
+        sg = e["gost"] or res.get("soviet_gost") or ""
+        out.append("[b]Как было в СССР%s:[/b] %s"
+                   % ((" (%s)" % E(sg)) if sg else "", E(e["recipe"])))
     elif res.get("soviet_gost"):
         out.append("[b]Советский стандарт на такой продукт:[/b] " + E(res["soviet_gost"]))
     if res.get("ingredients"):
@@ -418,16 +519,21 @@ KV = '''
         height: dp(44)
         spacing: dp(6)
         Label:
-            text: "[b]Проверка ГОСТ СССР[/b]"
+            text: "[b]ГОСТ СССР[/b]"
             markup: True
             font_size: "18sp"
             halign: "left"
             text_size: self.size
             valign: "middle"
         Button:
+            text: "История"
+            size_hint_x: None
+            width: dp(84)
+            on_release: app.open_history()
+        Button:
             text: "Ключ"
             size_hint_x: None
-            width: dp(70)
+            width: dp(64)
             on_release: app.open_key()
     FloatLayout:
         id: cam_box
@@ -558,6 +664,16 @@ class GostApp(App):
         ti = TextInput(text=self.load_key(), multiline=False, size_hint_y=None,
                        height=dp(48), password=True)
         box.add_widget(ti)
+        b_paste = Button(text="Вставить из буфера", size_hint_y=None, height=dp(48))
+
+        def paste(*_):
+            try:
+                from kivy.core.clipboard import Clipboard
+                ti.text = (Clipboard.paste() or "").strip()
+            except Exception:
+                pass
+        b_paste.bind(on_release=paste)
+        box.add_widget(b_paste)
         btn = Button(text="Сохранить", size_hint_y=None, height=dp(52))
         box.add_widget(btn)
         box.add_widget(Label())
@@ -728,13 +844,72 @@ class GostApp(App):
         ids.verdict.text = "[b]Не получилось[/b]"
         ids.details.text = escape_markup(msg)
 
-    def save_history(self, res, title):
-        p = os.path.join(self.user_data_dir, "gost_history.json")
+    def history_path(self):
+        return os.path.join(self.user_data_dir, "gost_history.json")
+
+    def load_history(self):
         try:
-            with open(p, encoding="utf-8") as f:
+            with open(self.history_path(), encoding="utf-8") as f:
                 h = json.load(f)
+            return h if isinstance(h, list) else []
         except Exception:
-            h = []
+            return []
+
+    def open_history(self):
+        from kivy.uix.scrollview import ScrollView
+        from kivy.uix.gridlayout import GridLayout
+        h = self.load_history()
+        box = BoxLayout(orientation="vertical", spacing=dp(6))
+        sv = ScrollView()
+        grid = GridLayout(cols=1, spacing=dp(4), size_hint_y=None)
+        grid.bind(minimum_height=grid.setter("height"))
+        pop = Popup(title="История проверок", content=box, size_hint=(0.98, 0.95))
+        if not h:
+            grid.add_widget(Label(text="Пока пусто. Проверь первый продукт.",
+                                  size_hint_y=None, height=dp(60)))
+        for item in h:
+            res = normalize(item.get("res") or {})
+            try:
+                when = time.strftime("%d.%m %H:%M", time.localtime(item.get("ts", 0)))
+            except Exception:
+                when = ""
+            title = item.get("verdict", "")
+            _, col = verdict(res)
+            b = Button(text="%s  %s\n%s" % (when, title, res.get("product_name") or "без названия"),
+                       size_hint_y=None, height=dp(64), halign="left", valign="middle",
+                       background_normal="", background_color=[c * 0.8 for c in col[:3]] + [1])
+            b.bind(size=lambda w, v: setattr(w, "text_size", (v[0] - dp(16), None)))
+            b.bind(on_release=lambda *_, r=res, t=title: (pop.dismiss(), self.show_saved(r, t)))
+            grid.add_widget(b)
+        sv.add_widget(grid)
+        box.add_widget(sv)
+        row = BoxLayout(size_hint_y=None, height=dp(52), spacing=dp(6))
+        b_clear = Button(text="Очистить", size_hint_x=0.4)
+        b_close = Button(text="Закрыть")
+
+        def clear(*_):
+            try:
+                os.remove(self.history_path())
+            except Exception:
+                pass
+            pop.dismiss()
+        b_clear.bind(on_release=clear)
+        b_close.bind(on_release=lambda *_: pop.dismiss())
+        row.add_widget(b_clear)
+        row.add_widget(b_close)
+        box.add_widget(row)
+        pop.open()
+
+    def show_saved(self, res, title):
+        ids = self.root_w.ids
+        _, color = verdict(res)
+        self.vcolor = list(color)
+        ids.verdict.text = "[b]%s[/b]" % escape_markup(title or verdict(res)[0])
+        ids.details.text = details_text(res)
+
+    def save_history(self, res, title):
+        p = self.history_path()
+        h = self.load_history()
         h.insert(0, {"ts": int(time.time()), "verdict": title, "res": res})
         try:
             with open(p, "w", encoding="utf-8") as f:
