@@ -1,9 +1,9 @@
 # -*- coding: utf-8 -*-
 """
 Проверка ГОСТ СССР — сфотографировал продукт, получил ответ.
-Kivy: APK (buildozer) или Pydroid 3 на Android. Распознавание — через Claude API.
+Kivy: APK (buildozer) или Pydroid 3 на Android. Распознавание — через GigaChat API (Сбер).
 """
-import os, re, json, base64, threading, time, ssl, urllib.request, urllib.error
+import os, re, json, uuid, threading, time, ssl, urllib.request, urllib.error
 
 from kivy.app import App
 from kivy.clock import Clock
@@ -21,8 +21,12 @@ from kivy.uix.filechooser import FileChooserListView
 
 Window.softinput_mode = "resize"
 
-MODEL = "claude-opus-5-5"
-API_URL = "https://api.anthropic.com/v1/messages"
+# GigaChat: сначала самая умная модель, если её бесплатный лимит кончился — следующая
+MODELS = ["GigaChat-2-Max", "GigaChat-2-Pro"]
+OAUTH_URL = "https://ngw.devices.sberbank.ru:9443/api/v2/oauth"
+API_BASE = "https://api.giga.chat/v1"
+SCOPE = "GIGACHAT_API_PERS"  # физлица, бесплатный пакет
+HERE = os.path.dirname(os.path.abspath(__file__))
 
 # ---------------------------------------------------------------------------
 # База эталонных рецептур (советские ГОСТ). Справочно, без претензии на полноту.
@@ -205,16 +209,16 @@ SYSTEM = (
     "Тебе присылают фото продукта — чаще всего просто лицевую сторону упаковки "
     "(бренд, название), иногда этикетку с составом.\n"
     "1) Определи по фото бренд, название, вид продукта, жирность/вес, если видно.\n"
-    "2) Если стандарт (ГОСТ/ТУ/СТО) или состав на фото не видны — НАЙДИ их в интернете "
-    "через web_search: сайт производителя, интернет-магазины с фото оборота упаковки, "
-    "Роскачество, Росконтроль. Ищи именно этот бренд и этот вид продукта.\n"
+    "2) Если стандарт (ГОСТ/ТУ/СТО) или состав на фото не видны — вспомни, что знаешь "
+    "об этом бренде и продукте (по какому стандарту и с каким составом его обычно выпускают). "
+    "Если не знаешь точно — так и скажи, не выдумывай.\n"
     "3) Сравни состав с классической советской рецептурой. Сначала ищи продукт в базе ниже; "
     "если его нет — опирайся на свои знания о советских ГОСТ и напиши в комментарии «по памяти».\n"
     "В deviations перечисли всё, чего не было в советской рецептуре "
     "(растительные/пальмовые жиры, соя, крахмал, Е-добавки, ароматизаторы и т.п.). "
-    "В standard_text впиши стандарт точно как на упаковке или в найденном источнике. "
-    "В source напиши, откуда данные: «с фото» или название сайта. Не выдумывай: "
-    "если не нашёл — оставь пусто и recipe_match «неизвестно». "
+    "В standard_text впиши стандарт точно как на упаковке (или как обычно у этого бренда). "
+    "В source напиши, откуда данные: «с фото» или «по знаниям о бренде». Не выдумывай: "
+    "если не знаешь — оставь пусто и recipe_match «неизвестно». "
     "Комментарий — 1–3 простых предложения для обычного покупателя, по-русски.\n\n"
     "Ответ дай ТОЛЬКО одним JSON-объектом без пояснений, с полями: "
     + json.dumps({
@@ -226,7 +230,7 @@ SYSTEM = (
         "deviations": ["чего не было в СССР"],
         "recipe_match": "полное | частичное | нет | неизвестно",
         "soviet_gost": "советский ГОСТ на такой продукт",
-        "source": "с фото / сайт",
+        "source": "с фото / по знаниям о бренде",
         "comment": "вывод для покупателя",
     }, ensure_ascii=False) +
     "\n\nБаза советских рецептур:\n" + db_text()
@@ -385,26 +389,30 @@ def prepare_image(src_path, dst_dir):
     return src_path
 
 
-def image_b64(path):
-    ext = os.path.splitext(path)[1].lower()
-    mt = {".png": "image/png", ".webp": "image/webp", ".gif": "image/gif"}.get(ext, "image/jpeg")
+def image_mime(path):
     with open(path, "rb") as f:
-        data = f.read()
-    if data[:8] == b"\x89PNG\r\n\x1a\n":
-        mt = "image/png"
-    elif data[:3] == b"\xff\xd8\xff":
-        mt = "image/jpeg"
-    if len(data) > 3_700_000:
-        raise RuntimeError("Фото слишком большое. Сфотографируй через кнопку «ПРОВЕРИТЬ».")
-    return base64.b64encode(data).decode("ascii"), mt
+        head = f.read(12)
+    if head[:8] == b"\x89PNG\r\n\x1a\n":
+        return "image/png"
+    if head[:4] == b"RIFF" and head[8:12] == b"WEBP":
+        return "image/webp"
+    return "image/jpeg"
 
 
 def ssl_context():
+    """Сертификаты: обычные (certifi) + российский корневой (Минцифры), он нужен для Сбера."""
     try:
         import certifi
-        return ssl.create_default_context(cafile=certifi.where())
+        ctx = ssl.create_default_context(cafile=certifi.where())
     except Exception:
-        return ssl.create_default_context()
+        ctx = ssl.create_default_context()
+    ru = os.path.join(HERE, "ru_ca.pem")
+    if os.path.exists(ru):
+        try:
+            ctx.load_verify_locations(cafile=ru)
+        except Exception:
+            pass
+    return ctx
 
 
 def parse_json(txt):
@@ -424,70 +432,144 @@ def parse_json(txt):
     raise RuntimeError("Не понял ответ. Попробуй ещё раз.")
 
 
-def _post(api_key, body):
-    req = urllib.request.Request(
-        API_URL, data=json.dumps(body).encode("utf-8"), method="POST",
-        headers={"content-type": "application/json",
-                 "x-api-key": api_key.strip(),
-                 "anthropic-version": "2026-10-21",
-                 "anthropic-beta": "server-side-fallback-2026-07-01"})
+class ApiError(RuntimeError):
+    def __init__(self, code, msg):
+        RuntimeError.__init__(self, msg)
+        self.code = code
+
+
+def _request(url, data=None, headers=None, method="POST", timeout=120):
+    req = urllib.request.Request(url, data=data, method=method, headers=headers or {})
     try:
-        with urllib.request.urlopen(req, timeout=300, context=ssl_context()) as r:
-            return json.loads(r.read().decode("utf-8"))
+        with urllib.request.urlopen(req, timeout=timeout, context=ssl_context()) as r:
+            body = r.read()
+            return json.loads(body.decode("utf-8")) if body else {}
     except urllib.error.HTTPError as e:
         code = e.code
         try:
-            msg = json.loads(e.read().decode("utf-8")).get("error", {}).get("message", "")
+            raw = e.read().decode("utf-8", "replace")
+            msg = json.loads(raw).get("message", raw)
         except Exception:
             msg = ""
         if code == 401:
-            raise RuntimeError("Ключ API не подходит. Проверь его в «Ключ».")
+            raise ApiError(code, "Ключ не подходит. Проверь его в «Ключ».")
+        if code == 402:
+            raise ApiError(code, "Закончился бесплатный лимит GigaChat.")
         if code == 429:
-            raise RuntimeError("Слишком много запросов. Подожди минуту.")
+            raise ApiError(code, "Слишком много запросов. Подожди минуту.")
         if code >= 500:
-            raise RuntimeError("Сервер занят (%d). Попробуй ещё раз." % code)
-        raise RuntimeError("Ошибка %d: %s" % (code, msg))
+            raise ApiError(code, "Сервер Сбера занят (%d). Попробуй ещё раз." % code)
+        raise ApiError(code, "Ошибка %d: %s" % (code, str(msg)[:300]))
     except urllib.error.URLError as e:
+        if "CERTIFICATE" in str(e.reason).upper():
+            raise RuntimeError("Не удалось проверить сертификат Сбера. Обнови приложение.")
         raise RuntimeError("Нет интернета или сервер недоступен: %s" % e.reason)
     except (TimeoutError, OSError) as e:
         raise RuntimeError("Сервер долго не отвечает. Попробуй ещё раз. (%s)" % e)
 
 
-def ask_claude(api_key, path):
-    data, mt = image_b64(path)
-    messages = [{"role": "user", "content": [
-        {"type": "image", "source": {"type": "base64", "media_type": mt, "data": data}},
-        {"type": "text", "text": "Что это за продукт и сделан ли он по ГОСТ СССР? "
-                                 "Если состава и стандарта на фото нет — найди в интернете."},
-    ]}]
-    body = {
-        "model": MODEL,
-        "max_tokens": 16000,
-        "output_config": {"effort": "medium"},
-        "fallbacks": "default",
-        "system": SYSTEM,
-        "tools": [{"type": "web_search_20260209", "name": "web_search", "max_uses": 5,
-                   "user_location": {"type": "approximate", "country": "RU"}}],
-        "messages": messages,
-    }
-    resp = None
-    for _ in range(4):  # поиск в интернете может прийти частями (pause_turn)
-        resp = _post(api_key, body)
-        if resp.get("stop_reason") != "pause_turn":
-            break
-        messages.append({"role": "assistant", "content": resp.get("content", [])})
-    if resp.get("stop_reason") == "refusal":
-        raise RuntimeError("Модель отказалась отвечать на это фото. Попробуй другое фото.")
-    texts = [b.get("text", "") for b in resp.get("content", []) if b.get("type") == "text"]
-    if not "".join(texts).strip():
-        raise RuntimeError("Пустой ответ. Попробуй ещё раз.")
-    for t in reversed(texts):  # итоговый JSON обычно в последнем текстовом блоке
-        if "{" in t:
+_token = {"key": None, "value": None, "exp": 0}
+
+
+def get_token(auth_key):
+    """Обменять «Ключ авторизации» на токен доступа (живёт 30 минут)."""
+    k = auth_key.strip()
+    if k.lower().startswith("basic "):
+        k = k[6:].strip()
+    now = time.time()
+    if _token["key"] == k and _token["value"] and now < _token["exp"] - 60:
+        return _token["value"]
+    resp = _request(OAUTH_URL, data=("scope=" + SCOPE).encode("ascii"), headers={
+        "Content-Type": "application/x-www-form-urlencoded",
+        "Accept": "application/json",
+        "RqUID": str(uuid.uuid4()),
+        "Authorization": "Basic " + k,
+    }, timeout=30)
+    tok = resp.get("access_token")
+    if not tok:
+        raise RuntimeError("Сбер не выдал токен. Проверь ключ.")
+    exp = float(resp.get("expires_at") or 0)
+    if exp > 1e12:  # миллисекунды
+        exp /= 1000.0
+    _token.update(key=k, value=tok, exp=exp or now + 1500)
+    return tok
+
+
+def upload_image(token, path):
+    boundary = "----gost" + uuid.uuid4().hex
+    mt = image_mime(path)
+    ext = {"image/png": "png", "image/webp": "webp"}.get(mt, "jpg")
+    with open(path, "rb") as f:
+        data = f.read()
+    if len(data) > 14_000_000:
+        raise RuntimeError("Фото слишком большое.")
+    body = b"".join([
+        ("--%s\r\nContent-Disposition: form-data; name=\"purpose\"\r\n\r\ngeneral\r\n"
+         % boundary).encode("ascii"),
+        ("--%s\r\nContent-Disposition: form-data; name=\"file\"; filename=\"photo.%s\"\r\n"
+         "Content-Type: %s\r\n\r\n" % (boundary, ext, mt)).encode("ascii"),
+        data,
+        ("\r\n--%s--\r\n" % boundary).encode("ascii"),
+    ])
+    resp = _request(API_BASE + "/files", data=body, headers={
+        "Authorization": "Bearer " + token,
+        "Accept": "application/json",
+        "Content-Type": "multipart/form-data; boundary=" + boundary,
+    }, timeout=120)
+    fid = resp.get("id")
+    if not fid:
+        raise RuntimeError("Не удалось загрузить фото.")
+    return fid
+
+
+def delete_file(token, fid):
+    try:
+        _request(API_BASE + "/files/%s/delete" % fid, data=b"",
+                 headers={"Authorization": "Bearer " + token}, timeout=20)
+    except Exception:
+        pass
+
+
+def ask_ai(auth_key, path):
+    token = get_token(auth_key)
+    fid = upload_image(token, path)
+    try:
+        last = None
+        for model in MODELS:
+            body = {
+                "model": model,
+                "temperature": 0.1,
+                "max_tokens": 2000,
+                "messages": [
+                    {"role": "system", "content": SYSTEM},
+                    {"role": "user",
+                     "content": "Что это за продукт и сделан ли он по ГОСТ СССР? "
+                                "Ответь одним JSON-объектом.",
+                     "attachments": [fid]},
+                ],
+            }
             try:
-                return normalize(parse_json(t))
-            except Exception:
-                pass
-    return normalize(parse_json("".join(texts)))
+                resp = _request(API_BASE + "/chat/completions",
+                                data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
+                                headers={"Authorization": "Bearer " + token,
+                                         "Content-Type": "application/json",
+                                         "Accept": "application/json"}, timeout=180)
+            except ApiError as e:
+                last = e
+                if e.code in (402, 403, 404):  # лимит модели кончился / модель недоступна
+                    continue
+                raise
+            ch = (resp.get("choices") or [{}])[0]
+            txt = (ch.get("message") or {}).get("content") or ""
+            if ch.get("finish_reason") == "blacklist":
+                raise RuntimeError("Нейросеть не стала отвечать на это фото. Попробуй другое.")
+            if not txt.strip():
+                raise RuntimeError("Пустой ответ. Попробуй ещё раз.")
+            res = normalize(parse_json(txt))
+            return res
+        raise last or RuntimeError("Нет доступной модели GigaChat.")
+    finally:
+        delete_file(token, fid)
 
 
 # ---------------------------------------------------------------------------
@@ -644,7 +726,7 @@ class GostApp(App):
                     return k
         except Exception:
             pass
-        return os.environ.get("ANTHROPIC_API_KEY", "")
+        return os.environ.get("GIGACHAT_CREDENTIALS", "")
 
     def save_key(self, k):
         try:
@@ -656,9 +738,10 @@ class GostApp(App):
     def open_key(self, after=None):
         box = BoxLayout(orientation="vertical", padding=dp(10), spacing=dp(10))
         info = Label(
-            text="Вставь ключ Claude API (начинается с sk-ant-).\n"
-                 "Взять: console.anthropic.com, раздел API Keys.\nВводится один раз.",
-            size_hint_y=None, height=dp(90), halign="center", valign="middle")
+            text="Вставь «Ключ авторизации» GigaChat API.\n"
+                 "Взять: developers.sber.ru → войти по Сбер ID → GigaChat API → "
+                 "«Получить ключ» (для физлиц бесплатно).\nВводится один раз.",
+            size_hint_y=None, height=dp(110), halign="center", valign="middle")
         info.bind(width=lambda w, v: setattr(w, "text_size", (v, None)))
         box.add_widget(info)
         ti = TextInput(text=self.load_key(), multiline=False, size_hint_y=None,
@@ -677,7 +760,7 @@ class GostApp(App):
         btn = Button(text="Сохранить", size_hint_y=None, height=dp(52))
         box.add_widget(btn)
         box.add_widget(Label())
-        pop = Popup(title="Ключ API", content=box, size_hint=(0.95, 0.9),
+        pop = Popup(title="Ключ GigaChat", content=box, size_hint=(0.95, 0.9),
                     pos_hint={"top": 0.98})
 
         def ok(*_):
@@ -812,14 +895,14 @@ class GostApp(App):
         small = prepare_image(path, self.user_data_dir)
         self.busy = True
         ids = self.root_w.ids
-        ids.verdict.text = "Узнаю продукт и ищу его в интернете... (до минуты)"
+        ids.verdict.text = "Смотрю фото и сверяю с ГОСТ СССР... (до минуты)"
         ids.details.text = ""
         ids.shoot.disabled = True
         self.vcolor = [0.25, 0.25, 0.3, 1]
 
         def work():
             try:
-                res = ask_claude(key, small)
+                res = ask_ai(key, small)
                 Clock.schedule_once(lambda dt: self.show_result(res))
             except Exception as e:
                 msg = str(e) or e.__class__.__name__

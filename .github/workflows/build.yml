@@ -42,6 +42,28 @@ jobs:
             .buildozer
           key: buildozer-${{ hashFiles('buildozer.spec') }}
 
+      - name: Russian root certificate for GigaChat (Sber)
+        run: |
+          set -e
+          curl -sSk -o root.crt https://gu-st.ru/content/lending/russian_trusted_root_ca_pem.crt
+          curl -sSk -o sub.crt https://gu-st.ru/content/lending/russian_trusted_sub_ca_pem.crt
+          for f in root.crt sub.crt; do
+            if ! grep -q "BEGIN CERTIFICATE" $f; then openssl x509 -inform DER -in $f -out $f.pem; else cp $f $f.pem; fi
+          done
+          cat root.crt.pem sub.crt.pem > ru_ca.pem
+          openssl x509 -in root.crt.pem -noout -subject -fingerprint -sha256
+          # Проверка: сервер авторизации Сбера должен подтверждаться ТОЛЬКО этим сертификатом
+          out=$(echo | timeout 20 openssl s_client -connect ngw.devices.sberbank.ru:9443 -servername ngw.devices.sberbank.ru \
+            -CAfile ru_ca.pem -no-CApath -no-CAstore 2>&1 || true)
+          echo "$out" | grep "Verify return code" || echo "WARN: no connection to ngw (geo?)"
+          if echo "$out" | grep -q "Verify return code" && ! echo "$out" | grep -q "Verify return code: 0"; then echo "CERT MISMATCH"; exit 1; fi
+          # Сервер API — этим сертификатом или обычными
+          cat ru_ca.pem /etc/ssl/certs/ca-certificates.crt > all.pem
+          echo | timeout 20 openssl s_client -connect api.giga.chat:443 -servername api.giga.chat \
+            -CAfile all.pem 2>&1 | grep "Verify return code" || echo "WARN: no connection to api.giga.chat"
+          rm -f root.crt sub.crt root.crt.pem sub.crt.pem all.pem
+          ls -la ru_ca.pem
+
       - name: Use fixed debug signature (updates install over old version)
         run: |
           mkdir -p ~/.android
